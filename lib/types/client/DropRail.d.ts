@@ -41,6 +41,7 @@ import { DROP_NS } from './locales.ts';
 import type { DropAsset } from './preview-store.ts';
 import type { RailRecord } from './registry.ts';
 import { type RailPlacement, type SEAT_SLOT } from './rail-seats.ts';
+import { type DraftUploadLike } from './upload-state.ts';
 export type { DropLimits } from './early-composer.ts';
 /** One mounted rail, as the drop, paste and send listeners reach it. */
 export interface RailHandle extends RailRecord {
@@ -132,17 +133,12 @@ export interface SeatAttachment {
     /** Object URL for drafts that have pixels; absent for generic files. */
     previewUrl?: string | undefined;
 }
-/** One file draft's upload, as the seat reports it (0.1.3 onward). */
-export type SeatUpload = {
-    readonly status: 'uploading';
-    readonly loaded: number;
-    readonly total?: number | undefined;
-} | {
-    readonly status: 'ready';
-} | {
-    readonly status: 'error';
-    readonly message: string;
-};
+/**
+ * One draft's upload lifecycle, as the seat reports it (0.1.3 onward for files,
+ * 0.3.0 onward for ordinary-session images as well). A failed upload the Host
+ * refused carries a `reason` and cannot succeed on retry.
+ */
+export type SeatUpload = DraftUploadLike;
 /**
  * The seat's owner share plus the session-kit members this rail reads.
  *
@@ -177,6 +173,11 @@ export interface SeatProps {
     uploads?: Readonly<Record<string, SeatUpload>> | undefined;
     /** Restart one failed file upload (0.1.3-alpha.2 onward). */
     onRetryFile?(id: string): void;
+    /**
+     * Localized explanation for a Host-refused upload (0.3.0 onward). Such a
+     * draft carries `upload.reason` and cannot be retried.
+     */
+    uploadFailureText?: ((reason: string) => string) | undefined;
     /** Display-ready image limits for the drop invitation. */
     dropLimits?: DropLimits | undefined;
     /**

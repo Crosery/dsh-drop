@@ -167,7 +167,7 @@ export function installPreviewRail(ctx: ClientContext, deps: RailDeps): void {
         id: DOCK_ID,
         order: DOCK_ORDER,
         locale: DROP_NS,
-        inject: (sessionId) => ({
+        inject: (sessionId: string | undefined) => ({
           ...shared,
           sessionId,
           images,

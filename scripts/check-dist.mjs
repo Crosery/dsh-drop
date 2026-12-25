@@ -22,8 +22,8 @@ const bundlePath = args.includes('--bundle') ? args[args.indexOf('--bundle') + 1
 const train = args.includes('--train') ? args[args.indexOf('--train') + 1] : undefined
 if (args.includes('--train') && !/^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/.test(train ?? '')) throw new Error(`--train needs an exact harness version, not ${JSON.stringify(train)}`)
 
-/** The pinned train's module table, less the dockkit this plugin never requires. */
-const PINNED_TABLE = ['react', 'react/jsx-runtime', 'react-dom', 'react-dom/client', '@deepseek-ai/cordis', '@deepseek-ai/dsh-client-store', '@deepseek-ai/dsh-client-ui-slots', '@deepseek-ai/dsh-client-ui-primitives']
+/** The pinned train's (0.3.0-rc.4) module table: modular shell static seeds + `dsh-client-ui-react` provides. */
+const PINNED_TABLE = ['react', 'react/jsx-runtime', 'react-dom', 'react-dom/client', '@tanstack/react-virtual', '@deepseek-ai/cordis', 'zod', '@deepseek-ai/dsh-client-store']
 
 /**
  * Judge one client bundle against the loader's module table and the installed

@@ -8,9 +8,10 @@
  */
 
 import { spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import vm from 'node:vm'
 import semver from 'semver'
 import { moduleTableOf } from './smoke-lib.mjs'
 
@@ -26,11 +27,17 @@ export const HARNESS = '@deepseek-ai/dsh'
 export const FLOOR = '0.1.1-rc.2'
 
 /**
- * Every update feed the desktop app has. The channel is hard-coded to
- * `nightly` (`updater.channel = "nightly"` in the app's main.js) and only
- * these two platforms are built; every other path answers 404.
+ * Update feeds the desktop app publishes. From 0.3.0+ the app ships `stable`
+ * as the default channel alongside `nightly`; `DESKTOP_FEEDS` targets `stable`
+ * so compatibility checks follow what end users receive, and
+ * `DESKTOP_NIGHTLY_FEEDS` stays available when probing nightly builds.
  */
 export const DESKTOP_FEEDS = {
+  'mac-arm64': 'https://download.deepseek.com/dsh-desk/feeds/mac-arm64/stable-mac.yml',
+  'win-x64': 'https://download.deepseek.com/dsh-desk/feeds/win-x64/stable.yml',
+}
+
+export const DESKTOP_NIGHTLY_FEEDS = {
   'mac-arm64': 'https://download.deepseek.com/dsh-desk/feeds/mac-arm64/nightly-mac.yml',
   'win-x64': 'https://download.deepseek.com/dsh-desk/feeds/win-x64/nightly.yml',
 }
@@ -72,18 +79,22 @@ export function harnessPeers(pkg) {
 }
 
 /**
- * The peers that refuse a version, under each of the two rules that matter:
- * the one dsh ≥0.1.7 applies at install and at boot
- * (`semver.satisfies(v, range, { includePrerelease: true })` in dsh-app-boot's
- * `evaluatePluginCompatibility`), and node-semver's default, which npm and
- * pnpm apply to peers. A prerelease passes the default rule only when a
- * comparator on its own major.minor.patch tuple carries a prerelease tag.
+ * Evaluate compatibility against the runtime's own gate (`engines.dsh` first
+ * on dsh ≥0.2.2/0.3.0, plus `@deepseek-ai/dsh*` peerDependencies for 0.1.7–0.2.1,
+ * always with `{ includePrerelease: true }`), plus npm/pnpm's default semver
+ * check when `strictInstaller` is enabled (used for the pinned train).
+ * @param {string} version
+ * @param {[string, string][]} peers
+ * @param {{ enginesDsh?: string, strictInstaller?: boolean }} [options]
  */
-export function refusals(version, peers) {
+export function refusals(version, peers, { enginesDsh, strictInstaller = false } = {}) {
   const refused = []
+  if (typeof enginesDsh === 'string' && !semver.satisfies(version, enginesDsh, { includePrerelease: true })) {
+    refused.push({ name: 'engines.dsh', runtime: false, installer: true })
+  }
   for (const [name, range] of peers) {
     const runtime = semver.satisfies(version, range, { includePrerelease: true })
-    const installer = semver.satisfies(version, range)
+    const installer = strictInstaller ? semver.satisfies(version, range) : true
     if (!runtime || !installer) refused.push({ name, runtime, installer })
   }
   return refused
@@ -384,10 +395,11 @@ export function absence(name, version) {
   return all.some((v) => semver.valid(v) && semver.lt(v, version)) ? 'skipped by upstream' : 'predates'
 }
 
+/** How long the first, plain `npm install` of a train may take before falling back to legacy peers. */
+export const PEER_GRAPH_TIMEOUT_MS = Number(process.env.HARNESS_PEER_GRAPH_TIMEOUT_MS || 5 * 60_000)
+
 /**
- * How long one install may take: npm 11 needs about ten minutes of CPU to
- * settle the slowest peer graph (0.1.1-rc.2's), so this is not tight. Tests
- * shorten it.
+ * How long any other install may take: tests shorten it.
  */
 export const INSTALL_TIMEOUT_MS = Number(process.env.HARNESS_NPM_INSTALL_TIMEOUT_MS || 15 * 60_000)
 
@@ -429,13 +441,31 @@ export function repointManifest(pkg, version, lock) {
 /** The package whose built assets are the Web shell `dsh web` serves, on every train from 0.0.1-rc.5. */
 export const SHELL = '@deepseek-ai/dsh-web-frontend'
 
+/** On 0.3.0+, React and react-dom are provided by this `immediately` client module instead of the shell bundle. */
+export const REACT_PROVIDER = '@deepseek-ai/dsh-client-ui-react'
+
+/** Extract `provides` specifiers registered by an `immediately` client bundle (`__ModuleLoader__.load({ provides })`). */
+function providedSpecifiers(source) {
+  const specs = []
+  const win = {
+    __ModuleLoader__: {
+      load: (desc) => {
+        if (desc?.provides && typeof desc.provides === 'object') {
+          specs.push(...Object.keys(desc.provides))
+        }
+      },
+    },
+  }
+  try { vm.runInNewContext(source, { window: win, globalThis: win, console }) } catch {}
+  return specs
+}
+
 /**
  * The specifiers a train's Web shell answers without a graph row: the static
- * module table in {@link SHELL}'s built assets at exactly that version, as
- * the train was released. 0.0.1-rc.5 to 0.1.0-rc.7 answer ten specifiers
- * (with `dsh-client-web-react`, `-ui-attachment` and `-schema-form`),
- * 0.1.0-rc.8 and 0.1.1 seven, neither of them `@deepseek-ai/dsh-client-store`;
- * 0.1.5 on answer nine.
+ * module table in {@link SHELL}'s built assets at exactly that version, plus
+ * the `provides` table of {@link REACT_PROVIDER} on 0.3.0+ modular shells
+ * where React is registered by that `immediately` client row instead of baked
+ * into the shell bundle.
  * @returns {{ table: string[], asset: string }}
  */
 export function shellModuleTable(version) {
@@ -453,7 +483,22 @@ export function shellModuleTable(version) {
     const assets = join(dir, 'package', 'dist', 'assets')
     for (const asset of readdirSync(assets).filter((f) => f.endsWith('.js')).sort()) {
       const table = moduleTableOf(readFileSync(join(assets, asset), 'utf8'))
-      if (table !== undefined) return { table, asset }
+      if (table !== undefined) {
+        if (table.includes('react')) return { table, asset }
+        const merged = new Set(table)
+        const reactDir = join(dir, 'react-provider')
+        mkdirSync(reactDir, { recursive: true })
+        const reactPack = run(reactDir, 'npm', ['pack', `${REACT_PROVIDER}@${version}`, '--pack-destination', reactDir, '--no-audit', '--no-fund'], { timeout: 5 * 60_000 })
+        const reactTgz = readdirSync(reactDir).find((f) => f.endsWith('.tgz'))
+        if (reactPack.ok && reactTgz !== undefined) {
+          const reactUnpack = run(reactDir, 'tar', ['-xzf', reactTgz], { timeout: 60_000 })
+          const clientJs = join(reactDir, 'package', 'lib', 'client.js')
+          if (reactUnpack.ok && existsSync(clientJs)) {
+            for (const spec of providedSpecifiers(readFileSync(clientJs, 'utf8'))) merged.add(spec)
+          }
+        }
+        return { table: [...merged], asset }
+      }
     }
     throw new Error(`no static module table in ${SHELL}@${version}'s dist/assets; this check needs to learn that shell`)
   } finally {
@@ -503,11 +548,11 @@ export function installTrain(dir, manifest, version) {
   const flags = ['--ignore-scripts', '--no-audit', '--no-fund']
   fresh()
   writeFileSync(join(dir, 'package.json'), JSON.stringify(manifest, null, 2) + '\n')
-  const first = run(dir, 'npm', ['install', ...flags])
+  const first = run(dir, 'npm', ['install', ...flags], { timeout: PEER_GRAPH_TIMEOUT_MS })
   if (first.ok) return { ok: true, incomplete: false, via: 'peer graph', output: first.output, manifest }
 
   let last = { attempt: first, via: 'peer graph', output: first.output, manifest }
-  if (upstreamGap(first) === 'ERESOLVE') {
+  if (upstreamGap(first) === 'ERESOLVE' || first.timedOut) {
     fresh()
     const pinned = structuredClone(manifest)
     // Legacy peer mode installs no peers at all, and some harness packages reach
@@ -522,7 +567,7 @@ export function installTrain(dir, manifest, version) {
     }
     writeFileSync(join(dir, 'package.json'), JSON.stringify(pinned, null, 2) + '\n')
     const second = run(dir, 'npm', ['install', ...flags, '--legacy-peer-deps'])
-    const via = `legacy peers, harness peers pinned at ${version} (the peer graph hit ERESOLVE)`
+    const via = `legacy peers, harness peers pinned at ${version} (the peer graph ${first.timedOut ? `did not settle within ${Math.round(PEER_GRAPH_TIMEOUT_MS / 1000)} s` : 'hit ERESOLVE'})`
     if (second.ok) return { ok: true, incomplete: false, via, output: second.output, manifest: pinned }
     last = { attempt: second, via, output: `${first.output}\n--- retry in legacy peer mode:\n${second.output}`, manifest: pinned }
   }

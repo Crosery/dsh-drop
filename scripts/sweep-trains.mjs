@@ -83,7 +83,7 @@ const peers = harnessPeers(manifest)
 /** Sweep one train. */
 async function sweep(version) {
   const row = { version, admitted: '', install: '', typecheck: '', bundle: '', test: '', tests: '', dsh: '', note: '' }
-  const refused = refusals(version, peers)
+  const refused = refusals(version, peers, { enginesDsh: manifest.engines?.dsh, strictInstaller: false })
   row.admitted = refused.length === 0 ? 'yes' : refused.some((r) => r.runtime) ? 'partial' : 'no'
 
   if (resolveDsh) {

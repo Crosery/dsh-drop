@@ -25,6 +25,7 @@ import { BATCH_ROUTE, NAME_HEADER as CONTRACT_NAME_HEADER, RESOLVE_ROUTE, STAGE_
 import { messages, type Messages } from '../src/client/messages.ts'
 
 const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as {
+  engines?: { dsh?: string }
   peerDependencies: Record<string, string>
   devDependencies: Record<string, string>
 }
@@ -57,19 +58,32 @@ test('the sweep starts at the lowest version every harness peer admits', () => {
   assert.deepEqual(sweepStart([['a', '>=0.1.1-rc.0 <0.1.2-0'], ['b', '>=0.1.0-rc.8 <0.1.2-0']]), '0.1.1-rc.0')
 })
 
-test('admission applies both semver rules and names the one that refused', () => {
-  // Every published harness version is admitted: CI installs the plugin into each one and runs it.
-  for (const version of PUBLISHED) assert.deepEqual(refusals(version, peers), [], version)
-  // A wildcard admits a prerelease only when prereleases are included.
-  const wide = refusals('0.1.7-rc.2', [['@deepseek-ai/dsh-x', '0.1.x']])
+test('admission applies engines.dsh and harness peer ranges, plus strict npm/pnpm on pinned', () => {
+  // Every published 0.0.1–0.1.7 train and representative 0.2.x–0.4.x trains are admitted under runtime rules.
+  for (const version of [...PUBLISHED, '0.2.0-rc.1', '0.2.1-rc.2', '0.2.2-rc.5', '0.3.0-rc.4', '0.3.0-rc.5', '0.4.0-alpha.1', '0.4.0']) {
+    assert.deepEqual(refusals(version, peers, { enginesDsh: pkg.engines?.dsh }), [], version)
+  }
+  // Pinned train and verified 0.3.x/0.4.x prereleases pass strict npm/pnpm semver too.
+  // (Not read from pkg.devDependencies: the sweep runs this test inside repointed copies.)
+  for (const version of ['0.3.0-rc.4', '0.3.0-rc.5', '0.3.0', '0.4.0-alpha.1', '0.4.0']) {
+    assert.deepEqual(refusals(version, peers, { enginesDsh: pkg.engines?.dsh, strictInstaller: true }), [], version)
+  }
+  // A wildcard admits a prerelease only when prereleases are included (strictInstaller catches it).
+  const wide = refusals('0.1.7-rc.2', [['@deepseek-ai/dsh-x', '0.1.x']], { strictInstaller: true })
   assert.deepEqual(wide, [{ name: '@deepseek-ai/dsh-x', runtime: true, installer: false }])
   assert.match(describeRefusals(wide)[0]!, /npm\/pnpm peer check fails/)
   assert.doesNotMatch(describeRefusals(wide)[0]!, /refuses to install or load/)
   // The released v0.1.3 ranges stopped at 0.1.6: the 0.1.7 runtime refuses it.
-  const old = refusals('0.1.7-rc.2', [['@deepseek-ai/dsh-settings', '>=0.1.1-rc.0 <0.1.2-0 || >=0.1.5-alpha.0 <0.1.6-0']])
+  const old = refusals('0.1.7-rc.2', [['@deepseek-ai/dsh-settings', '>=0.1.1-rc.0 <0.1.2-0 || >=0.1.5-alpha.0 <0.1.6-0']], { strictInstaller: true })
   assert.deepEqual(old, [{ name: '@deepseek-ai/dsh-settings', runtime: false, installer: false }])
-  // The next tuple is admitted only after a sweep verified it; so is 0.1.4, never published.
-  for (const version of ['0.1.8-alpha.0', '0.1.4-alpha.0', '0.0.2-alpha.0']) assert.equal(refusals(version, peers).length, peers.length, version)
+  // engines.dsh rejection is reported as its own entry.
+  const badEngine = refusals('0.5.0-alpha.1', peers, { enginesDsh: pkg.engines?.dsh })
+  assert.equal(badEngine[0]?.name, 'engines.dsh')
+  assert.equal(badEngine.length, peers.length + 1)
+  // Unverified pre-floor and 0.5.x+ trains are refused by engines.dsh and every peer.
+  for (const version of ['0.0.0', '0.0.1-alpha.1', '0.5.0-alpha.1', '0.5.0', '1.0.0']) {
+    assert.equal(refusals(version, peers, { enginesDsh: pkg.engines?.dsh }).length, peers.length + 1, version)
+  }
 })
 
 test('each tuple head is its newest prerelease', () => {
@@ -294,6 +308,9 @@ test("the shell's module table is read from its bundle", () => {
     'react', 'react/jsx-runtime', 'react-dom', 'react-dom/client', '@deepseek-ai/cordis', '@deepseek-ai/dsh-client-ui-slots',
     '@deepseek-ai/dsh-client-web-react', '@deepseek-ai/dsh-client-ui-primitives', '@deepseek-ai/dsh-client-ui-attachment', '@deepseek-ai/dsh-client-schema-form',
   ])
+  // 0.3.0+ / 0.4.x modular shell: static table seeds cordis, zod, client-store (React comes from dsh-client-ui-react).
+  const modular = 'function getStaticModules(){return Object.values({"@deepseek-ai/cordis":a,zod:b,"@deepseek-ai/dsh-client-store":c})}'
+  assert.deepEqual(moduleTableOf(modular), ['@deepseek-ai/cordis', 'zod', '@deepseek-ai/dsh-client-store'])
 })
 
 test('the smoke installs a train as released: cut off at its own release, with no package of a later train', () => {

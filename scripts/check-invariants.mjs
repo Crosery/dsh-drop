@@ -20,63 +20,52 @@ for (const [name, range] of Object.entries(pkg.peerDependencies)) {
 }
 
 // The compatibility table and the manifests are two statements of the same
-// claim, and only one of them is executable. Every published @deepseek-ai/dsh
-// version is admitted by each host peer range — under BOTH node-semver rules,
-// because dsh ≥0.1.7 checks peers with `includePrerelease` at install and at
-// boot while npm and pnpm use the default — because CI installs the plugin into
-// every one of them and runs it (docs/harness-compatibility.md; the sweep and
-// the smoke produce the evidence). Nothing unpublished may be admitted: an
-// unverified combination that resolves is the failure this catches, and it is
-// invisible to `npm install`.
-const PUBLISHED_TRAINS = [
+// claim, and only one of them is executable. `engines.dsh` (checked by dsh
+// >=0.2.2/0.3.0 with `includePrerelease: true`) and every `@deepseek-ai/dsh*`
+// peer range (checked by dsh 0.1.7–0.2.1 with `includePrerelease: true`) must
+// admit every verified train from 0.0.1-rc.1 through 0.4.x, admit the pinned
+// train under strict default npm/pnpm semver, and refuse 0.0.0 and unverified
+// 0.5.x+ trains.
+const SUPPORTED_TRAINS = [
   '0.0.1-rc.1', '0.0.1-rc.2', '0.0.1-rc.5',
-  '0.1.0-rc.2', '0.1.0-rc.3', '0.1.0-rc.6', '0.1.0-rc.7', '0.1.0-rc.8',
-  '0.1.1-rc.1', '0.1.1-rc.2',
-  '0.1.2-alpha.2', '0.1.2-alpha.3', '0.1.2-alpha.4', '0.1.2-alpha.5', '0.1.2-rc.1',
-  '0.1.3-alpha.2',
-  '0.1.5-alpha.1', '0.1.5-alpha.2', '0.1.5-rc.1', '0.1.5-rc.2', '0.1.5-rc.3',
-  '0.1.6-alpha.1', '0.1.6-alpha.2',
-  '0.1.7-alpha.1', '0.1.7-alpha.2', '0.1.7-rc.1', '0.1.7-rc.2',
+  '0.1.0-rc.2', '0.1.0-rc.8', '0.1.1-rc.2', '0.1.7-rc.2',
+  '0.2.0-rc.1', '0.2.1-rc.2', '0.2.2-rc.5', '0.2.3-alpha.4',
+  '0.3.0-alpha.1', '0.3.0-rc.4', '0.3.0-rc.5', '0.3.0',
+  '0.4.0-alpha.1', '0.4.0',
 ]
-/**
- * Admitted, but `@deepseek-ai/dsh` itself cannot be installed: it depends on
- * `@deepseek-ai/dsh-agent-tool-mode`, which npm answers E404 for. CI reports
- * them as incomplete upstream; every other published train is installed and run.
- */
 const UNINSTALLABLE = ['0.0.1-rc.1', '0.0.1-rc.2']
-const INSTALLABLE = PUBLISHED_TRAINS.filter((train) => !UNINSTALLABLE.includes(train))
-/**
- * Versions nobody has published, each of which must stay out: the next
- * tuples are admitted only once a sweep has installed and run them, and 0.1.4
- * was never published at all.
- */
+const INSTALLABLE = SUPPORTED_TRAINS.filter((train) => !UNINSTALLABLE.includes(train))
 const OUTSIDE = [
-  '0.0.1-alpha.1', '0.0.2-alpha.0', '0.0.2', '0.1.4-alpha.0', '0.1.4-rc.1', '0.1.4',
-  '0.1.8-alpha.0', '0.1.8-rc.0', '0.1.8', '0.2.0-alpha.0', '0.2.0', '1.0.0',
+  '0.0.0', '0.0.1-alpha.1',
+  '0.5.0-alpha.0', '0.5.0-alpha.1', '0.5.0', '1.0.0',
 ]
-for (const [name, range] of Object.entries(pkg.peerDependencies)) {
-  if (name === '@deepseek-ai/cordis') continue
-  for (const train of PUBLISHED_TRAINS) {
-    assert.ok(semver.satisfies(train, range), `${name} rejects the published train ${train}`)
+const engineRange = pkg.engines?.dsh
+assert.ok(typeof engineRange === 'string' && semver.validRange(engineRange), 'engines.dsh must be a valid semver range')
+for (const train of SUPPORTED_TRAINS) {
+  assert.ok(semver.satisfies(train, engineRange, { includePrerelease: true }), `engines.dsh rejects supported train ${train}`)
+}
+for (const train of OUTSIDE) {
+  assert.ok(!semver.satisfies(train, engineRange, { includePrerelease: true }), `engines.dsh admits unverified train ${train}`)
+}
+const harnessPeerEntries = harnessPeers(pkg)
+assert.equal(new Set(harnessPeerEntries.map(([, r]) => r)).size, 1, 'all @deepseek-ai/dsh* peer ranges must agree')
+for (const [name, range] of harnessPeerEntries) {
+  const pinned = pkg.devDependencies[name]
+  assert.ok(semver.valid(pinned), `peer needs an exact tested pin: ${name}`)
+  assert.ok(semver.satisfies(pinned, range), `${name} rejects pinned train ${pinned} under default semver (npm/pnpm)`)
+  assert.ok(semver.satisfies(pinned, range, { includePrerelease: true }), `${name} rejects pinned train ${pinned} under includePrerelease`)
+  for (const train of SUPPORTED_TRAINS) {
     assert.ok(semver.satisfies(train, range, { includePrerelease: true }), `${name} rejects ${train} under includePrerelease (dsh ≥0.1.7 install/boot check)`)
   }
   for (const train of OUTSIDE) {
-    assert.ok(!semver.satisfies(train, range), `${name} admits ${train} under the default rule, which nobody has published or verified`)
-    assert.ok(!semver.satisfies(train, range, { includePrerelease: true }), `${name} admits ${train} under includePrerelease (dsh ≥0.1.7 would load it), which nobody has published or verified`)
-  }
-  // One comparator pair per tuple, closed at the next patch: `>=X <M.m.(p+1)-0`.
-  // An open or multi-tuple comparator would admit trains nobody has run.
-  for (const set of new semver.Range(range).set) {
-    const [low, high] = set
-    assert.ok(set.length === 2 && low.operator === '>=' && high.operator === '<', `${name}: ${set.map(String).join(' ')} is not a closed >= … < … pair`)
-    const next = `${low.semver.major}.${low.semver.minor}.${low.semver.patch + 1}-0`
-    assert.equal(high.semver.version, next, `${name}: ${set.map(String).join(' ')} spans more than the ${low.semver.major}.${low.semver.minor}.${low.semver.patch} tuple`)
+    assert.ok(!semver.satisfies(train, range), `${name} admits ${train} under the default rule, which nobody has verified`)
+    assert.ok(!semver.satisfies(train, range, { includePrerelease: true }), `${name} admits ${train} under includePrerelease (dsh ≥0.1.7 would load it), which nobody has verified`)
   }
 }
 // The CI floor cell and the sweep's start are derived from the same facts.
 assert.ok(INSTALLABLE.includes(FLOOR), `the CI floor ${FLOOR} is not an installable train`)
-const start = sweepStart(harnessPeers(pkg))
-assert.ok(semver.lte(start, PUBLISHED_TRAINS[0]), `the sweep must start at or below the oldest published train ${PUBLISHED_TRAINS[0]}, not ${start}`)
+const start = sweepStart(harnessPeerEntries)
+assert.ok(semver.lte(start, SUPPORTED_TRAINS[0]), `the sweep must start at or below the oldest supported train ${SUPPORTED_TRAINS[0]}, not ${start}`)
 
 // The browser bundle must not reach into the UI-primitives module: its icon
 // exports were renamed between trains (`IconCloseOutline16` → `…Regular`), and
@@ -95,7 +84,7 @@ for (const file of readdirSync('docs').filter(f => f.endsWith('.md') && !f.endsW
 // the desktop install path, and a pinned install of THIS version.
 for (const file of ['README.md','README.zh.md']) {
   const text = read(file)
-  const claims = ['512', '64 KiB', INSTALLABLE[0], FLOOR, INSTALLABLE.at(-1), 'crosery-drop', '`drop`',
+  const claims = ['512', '64 KiB', INSTALLABLE[0], FLOOR, '0.4.x', engineRange, 'crosery-drop', '`drop`',
     'releases/latest/download/dsh-drop.tgz', `download/v${pkg.version}`, 'folderMaxFiles']
   for (const claim of claims) assert.ok(text.includes(claim), file + ' omits ' + claim)
   assert.ok(file.endsWith('.zh.md') ? text.includes('插件 → 添加插件') : text.includes('Plugins → Add plugin'), file + ' omits the desktop install path')
