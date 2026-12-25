@@ -183,17 +183,24 @@ function sleep(ms, unref = false) {
 
 /**
  * Whether this harness gates raw Web routes with its own authentication:
- * `connection.requestRejection(req)` in dsh-client-connection, which exists
- * from 0.1.2-alpha.2. The plugin feature-detects the same service at request
- * time.
+ * - 0.1.2-alpha.2–0.2.x: `connection.requestRejection(req)` in `dsh-client-connection`
+ *   (the plugin feature-detects and calls this per request);
+ * - 0.3.0+: `webserver/authorize` in `dsh-host-webserver` + `dsh-client-connection`,
+ *   which defaults every registered route to `auth: 'required'` unless explicitly
+ *   marked `'anonymous'`.
  */
 function hasAdmissionCheck(from) {
   const lookup = createRequire(from)
-  const name = '@deepseek-ai/dsh-client-connection'
-  const dir = (lookup.resolve.paths(name) ?? []).map((base) => join(base, name)).find((d) => existsSync(join(d, 'package.json')))
-  if (dir === undefined) return false
-  const main = join(dir, 'lib/index.js')
-  return existsSync(main) && /\brequestRejection\s*\(/.test(readFileSync(main, 'utf8'))
+  const readMain = (name) => {
+    const dir = (lookup.resolve.paths(name) ?? []).map((base) => join(base, name)).find((d) => existsSync(join(d, 'package.json')))
+    if (dir === undefined) return ''
+    const main = join(dir, 'lib/index.js')
+    return existsSync(main) ? readFileSync(main, 'utf8') : ''
+  }
+  const connection = readMain('@deepseek-ai/dsh-client-connection')
+  if (/\brequestRejection\s*\(|webserver\/authorize/.test(connection)) return true
+  const webserver = readMain('@deepseek-ai/dsh-host-webserver')
+  return /webserver\/authorize/.test(webserver)
 }
 
 /** When each `@deepseek-ai/dsh` version was published, as npm records it. */
@@ -284,7 +291,8 @@ function installHarness(spec, dir) {
     return { ok: false, retry: false, output, settled: r.error?.code !== 'ETIMEDOUT' && r.signal === null }
   }
 
-  for (let attempt = 0; attempt < 8; attempt += 1) {
+  const MAX_CUTOFF_ATTEMPTS = 24
+  for (let attempt = 0; attempt < MAX_CUTOFF_ATTEMPTS; attempt += 1) {
     freshProject(dir)
     const first = install([...common(), spec], { timeout: limit, killSignal: 'SIGKILL' })
     if (first.retry) continue
@@ -764,10 +772,38 @@ try {
   for (const asset of assets) {
     const res = await request(new URL(asset, base), { headers })
     if (!res.ok) continue
-    table = moduleTableOf(await res.text())
-    if (table !== undefined) { result.moduleTable = { asset: asset.replace(/\?.*$/, '').replace(/^.*\//, ''), specifiers: table }; break }
+    const foundTable = moduleTableOf(await res.text())
+    if (foundTable !== undefined) {
+      table = [...foundTable]
+      result.moduleTable = { asset: asset.replace(/\?.*$/, '').replace(/^.*\//, ''), specifiers: table }
+      break
+    }
   }
   if (table === undefined) fail('client-load', `no static module table found in the shell's scripts (${assets.join(', ') || 'none'}); smoke-boot.mjs needs to learn this train's shell`)
+
+  // 0.3.0+: collect `provides` specifiers exported by `immediately` client rows
+  // (e.g. `@deepseek-ai/dsh-client-ui-react` providing `react`, `react/jsx-runtime`, `react-dom`).
+  if (!table.includes('react')) {
+    const immediateProvides = new Set(table)
+    for (const row of graph.entries) {
+      if (!row.immediately || typeof row.url !== 'string') continue
+      const rowRes = await request(new URL(row.url, base), { headers })
+      if (!rowRes.ok) continue
+      const rowSource = await rowRes.text()
+      const rowWindow = {
+        __ModuleLoader__: {
+          load: (desc) => {
+            if (desc?.provides && typeof desc.provides === 'object') {
+              for (const spec of Object.keys(desc.provides)) immediateProvides.add(spec)
+            }
+          },
+        },
+      }
+      try { vm.runInNewContext(rowSource, { window: rowWindow, globalThis: rowWindow, console }) } catch {}
+    }
+    table = [...immediateProvides]
+    if (result.moduleTable) result.moduleTable.specifiers = table
+  }
 
   const bundle = await request(new URL(entry.url, base), { headers })
   if (bundle.status !== 200) fail('client-load', `the bundle answered ${bundle.status}`)

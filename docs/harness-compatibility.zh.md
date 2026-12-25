@@ -2,15 +2,22 @@
 
 > [English](harness-compatibility.md) · **中文** · [目录](README.zh.md)
 
-开发 pin 为 **0.1.7-rc.2** 包序列与 Cordis 4.0.4——即桌面应用自带的运行时和 npm `next`。peer 范围在 Web 上接纳**每个已发布的 `@deepseek-ai/dsh` 版本，从 0.0.1-rc.1 到 0.1.7-rc.2**，桌面应用为 **0.1.7-rc.2**。CI 用 `dsh plugin add` 把打包后的插件装进其中每一个能装上的版本——**0.0.1-rc.5 起**——并在那里运行：激活、实际调用路由、浏览器半边被服务端提供；同时用每个版本自己的包对代码树做类型检查和测试。0.0.1-rc.1 与 rc.2 同样被接纳，但这两个版本的 `@deepseek-ai/dsh` 谁也装不上（见 [CI 覆盖不到的](#ci-覆盖不到的)）。逐版本结果见[逐版本证据](#逐版本证据)。
+开发 pin 为 **0.3.0-rc.4** 包序列与 Cordis 4.2.1——即 npm `latest`。`engines.dsh: ">=0.0.1-rc.0 <0.5.0-0"` 与对齐后的 `@deepseek-ai/dsh*` peer 范围在 Web 上接纳 **0.0.1-rc.1 至 0.4.x**（覆盖 `0.1.x`、`0.2.x`、`0.3.x` 与 `0.4.0-alpha.1`），桌面应用跟随 `stable` 更新源（**0.3.0-rc.5**，2026-12-23 发布）。CI 用 `dsh plugin add` 把打包后的插件装入对应版本并运行：激活、实际调用路由、浏览器半边被服务端提供并在无头 Chrome 中完成 `client-boot` 与真实拖放 `client-drop`；同时用各序列自己的包做类型检查、产物模块表校验和测试。`0.0.1-rc.1` 与 `rc.2` 同样被接纳，但这两个版本的 `@deepseek-ai/dsh` 谁也装不上（见 [CI 覆盖不到的](#ci-覆盖不到的)）。逐版本结果见[逐版本证据](#逐版本证据)。
 
-## peer 闸门
+## 兼容闸门（`engines.dsh` + peer）
 
-Host peer 对每个已发布的元组各用一个带预发布标记的比较器：`>=0.0.1-rc.0 <0.0.2-0 || >=0.1.0-rc.0 <0.1.1-0 || >=0.1.1-rc.0 <0.1.2-0 || >=0.1.2-alpha.0 <0.1.3-0 || … || >=0.1.7-alpha.0 <0.1.8-0`（没有 0.1.4：它从未发布）。这样写是为了躲开两个坑：默认 node-semver 下，通配符或看似宽泛的稳定范围根本不接纳预发布；而从 `-rc` 起步的比较器会排除同元组的 alpha，因为 `alpha` 排在 `rc` 之前——每个元组从 `-alpha.0`（或第一个受支持的构建）起步才能两者都接纳。
+从 `0.2.2` / `0.3.0` 起，`@deepseek-ai/dsh-app-boot` 的 `evaluatePluginCompatibility` 直接按 `{ includePrerelease: true }` 校验 `engines.dsh`；在 `0.1.7`–`0.2.1` 上，同一函数按 `{ includePrerelease: true }` 校验每个 `@deepseek-ai/dsh*` peer。本插件声明：
 
-从 0.1.7 起 harness 自己执行这些范围。`@deepseek-ai/dsh-app-boot` 的 `evaluatePluginCompatibility` 用 `semver.satisfies(version, range, { includePrerelease: true })` 检查每个 `@deepseek-ai/dsh*` peer：`dsh plugin add` 会拒绝这样的插件并回滚 profile（"installation rejected … is incompatible with dsh"），已安装的则在启动时被跳过，stderr 只有一行（"skipping profile bundle"），Web 界面照常起来、只是没有这个插件。桌面应用运行的是同一套代码。所以范围一旦漏掉正在运行的序列，插件就永远加载不了——v0.1.3 的范围止于 `<0.1.6-0`，在 0.1.7 上根本不存在。npm 和 pnpm 对 peer 仍用默认规则，所以范围必须在两种规则下都接纳该序列。
+```jsonc
+{
+  "engines": { "dsh": ">=0.0.1-rc.0 <0.5.0-0" },
+  "peerDependencies": {
+    "@deepseek-ai/dsh-*": ">=0.0.1-rc.0 <0.5.0-0 || >=0.3.0-0 <0.5.0-0 || >=0.4.0-0 <0.5.0-0"
+  }
+}
+```
 
-`scripts/check-invariants.mjs` 断言每个已发布版本（`PUBLISHED_TRAINS`）在两种规则下都被接纳，未发布的——0.0.2、0.1.4、0.1.8、0.2.0——在两种规则下都被拒绝，且每个比较器都是一对闭合的 `>=X <M.m.(p+1)-0`：新元组只有扫描并冒烟之后才会被接纳。运行时服务包放 peer，dev 镜像已验证的具体版本。发布 checkout 不得依赖本地 link:、file:、workspace:。
+该声明在 `dsh` 的预发布兼容规则下接纳 `0.0.1-rc.1` 至 `0.4.x` 全部已验证版本，同时在钉住的 `0.3.0-rc.4`（以及 `0.3.0-rc.5`、`0.4.0-alpha.1`）上满足 npm/pnpm 严格规则，并在两种规则下拒绝 `0.0.0`、`0.0.1-alpha.1` 及未验证的 `0.5.x+`。`scripts/check-invariants.mjs` 会自动校验上述所有边界。运行时服务包放 peer，dev 镜像已验证的具体版本。发布 checkout 不得依赖本地 `link:`、`file:`、`workspace:`。
 
 没有任何 peer 标为可选（`peerDependenciesMeta`）。`dsh-home-paths` 是唯一在某些序列上缺席的 peer——0.0.1-rc.1 与 rc.2，而这两个版本的 `@deepseek-ai/dsh` 本身就装不上——且 Host 按值 import 它，标为可选等于声称 Host 没有它也能跑。这也不会改变准入：0.1.7 的 `evaluatePluginCompatibility`（`@deepseek-ai/dsh-app-boot` 0.1.7-rc.2，`lib/index.js:286`）对每个 `@deepseek-ai/dsh*` peer 都做范围检查，从不读取 `peerDependenciesMeta`，`dsh-plugin-manager` 也没有任何相关处理——不要为了让某个序列通过而加上它。0.1.0-rc.8 之前没有的 `dsh-client-ui-renderer` 根本不是 peer——它是用于类型的 devDependency 和一条 `dsh.client.inject` 边。
 
@@ -20,12 +27,13 @@ Host peer 对每个已发布的元组各用一个带预发布标记的比较器�
 
 | 格 | 版本 | 运行时机 | 门禁 |
 | --- | --- | --- | --- |
-| `pinned` | devDependency 的 pin（0.1.7-rc.2），按锁文件安装 | 每个 PR、每次发版 | PR 合入、发版 |
-| `floor` | 0.1.1-rc.2，维护者每天在用的序列 | 每个 PR、每次发版 | PR 合入、发版 |
-| `desktop` | 两个桌面更新 feed 发布的版本——`nightly` 是唯一频道，mac-arm64 与 win-x64 是仅有的平台，两者必须一致——且 npm 上要有同版本的 `@deepseek-ai/dsh`，也就是桌面启动的那个 Web 应用 | 每个 PR（仅供参考）、每天 | 发版 |
-| `latest`、`next`、`alpha` | `@deepseek-ai/dsh` 的 npm dist-tag | 每天 | — |
-| `sweep` | 从 peer 范围接纳的最低版本（0.0.1-rc.1）起、运行时从 npm 读取的每个已发布 `@deepseek-ai/dsh` 版本 | 每周；发版时 | 发版（四项全部，冒烟针对发布资产本身） |
-| `desktop-bytes` | 桌面安装包本体，在 macOS 上 | 每天、每周、发版时 | 发版 |
+| `pinned` | devDependency 的 pin（`0.3.0-rc.4`），按锁文件安装 | 每个 PR、每次发版 | PR 合入、发版 |
+| `floor` | `0.1.1-rc.2`，维护者每天在用的序列 | 每个 PR、每次发版 | PR 合入、发版 |
+| `desktop` | 两个桌面 `stable` 更新源发布的版本（`stable-mac.yml` 与 `stable.yml`，要求一致）——且 npm 上要有同版本的 `@deepseek-ai/dsh`，也就是桌面启动的那个 Web 应用 | 每个 PR（仅供参考）、每天、每周 | 发版 |
+| `latest`、`next`、`alpha` | `@deepseek-ai/dsh` 的 npm dist-tag | 每天、每周 | — |
+| `0.1.7-rc.2`、`0.2.2-rc.5` | 代表性历史版本线 | 每周 | — |
+| `sweep` | 从 peer 范围接纳的最低版本（`0.0.1-rc.1`）起、运行时从 npm 读取的每个已发布 `@deepseek-ai/dsh` 版本 | 手动触发、发版时 | 发版（四项全部，冒烟针对发布资产本身） |
+| `desktop-bytes` | 来自 `stable-mac.yml` 的桌面安装包本体，在 macOS 上（优先使用 `primary-runtime/dependencies/pnpm/bin/pnpm.mjs`，回退旧版 `runtime/pnpm/bin/pnpm.mjs`） | 每天、每周、发版时 | 发版 |
 
 每格跑四项：
 
@@ -48,6 +56,32 @@ Host peer 对每个已发布的元组各用一个带预发布标记的比较器�
 - **harness 本身（smoke）。** 按发布时的依赖图安装 `@deepseek-ai/dsh@<版本>`：`--before` 截止到该版本自己的 `@deepseek-ai/dsh` 发布后一秒（最新版本按今天的依赖图安装）。原因有二：cordis 系列在每个序列下都是浮动的——今天全新安装 0.1.1-rc.2，不装任何插件也会在启动时报 "user patch-layer watching requires the Cordis HMR service"；而 `@deepseek-ai/dsh` 用 caret 范围列出自己的包，会接纳同元组的下一个预发布，下一序列的包又总在其 `@deepseek-ai/dsh` 之前几分钟发布。截止点过去取的是下一个 harness 的发布时间，于是除每个元组最新版之外的每个版本都装进了下一序列的包：0.1.6-alpha.1 拿到 0.1.6-alpha.2 的 `dsh-app-boot` 而无法启动，0.1.1-rc.1 装不上，0.1.0-rc.7 提供的是 0.1.0-rc.8 的 shell。该序列中晚于截止点发布的包——0.1.5-rc.3 的 `dsh-client-ui-sidebar-documentpreview` 晚了七小时，0.0.1-rc.5 的 `dsh-shell` 晚了 96 秒且是它的第一个版本（此时 npm 回答 ENOVERSIONS 而非 ETARGET）——会被 npm 拒绝，并把截止点顺延，legacy peer 模式下也一样；装好后的树里不得有任何处于更晚 harness 版本的包，否则该项失败。npm 在 120 秒内解不完 peer 图时（npm 11 下 0.1.1-rc.2 要耗约十分钟 CPU），改用 legacy peer 模式安装，再把它留下的每个未满足的必需 peer 按声明范围补齐。冒烟运行的其他命令超过 10 分钟、对已启动服务的请求超过 30 秒即被终止，该项判为失败而不是一直挂着。
 
 ## 逐版本证据
+
+### 0.1.x–0.4.x 多版本兼容实测（2026-12-25）
+
+于 2026-12-25（macOS arm64、Node 26.7.0）在切换 `engines.dsh: ">=0.0.1-rc.0 <0.5.0-0"`、将 `devDependencies` 升钉至 `0.3.0-rc.4`（`@deepseek-ai/cordis` `4.2.1`、React 19 类型）、适配 `DropRail` 的 `0.3.0+` 图片 eager upload 与不可重试 Host 拒绝原因（`reason` / `uploadFailureText`）、支持 `0.3.0+` 模块化 Web 外壳（`dsh-web-frontend` + `dsh-client-ui-react` `provides`）与 `webserver/authorize` 路由鉴权探测、切换桌面更新源为 `stable` 并兼容 `primary-runtime` pnpm 路径、将 `smoke-boot.mjs` cutoff 重试上限提升至 24 后实测：
+
+运行 `node scripts/sweep-trains.mjs --jobs 2 0.1.0-rc.2 0.1.1-rc.2 0.1.7-rc.2 0.2.0-rc.1 0.2.1-rc.2 0.2.2-rc.5 0.3.0-rc.4 0.3.0-rc.5 0.4.0-alpha.1` 及严格 11 阶段 `node scripts/smoke-boot.mjs --dsh <版本>`（无豁免，含无头 Chrome `client-boot` 与 CDP 拖放 `client-drop`）：
+
+| 序列 | 兼容接纳 | 安装 | 类型 + 产物模块表 | 测试 | 严格启动冒烟（11 阶段） |
+| --- | --- | --- | --- | --- | --- |
+| `0.1.0-rc.2` | 是 | 成功（legacy peers） | 通过（10 项旧壳） | 375/375 | 通过（39 条目、0.1.2 前开放路由、Chrome `client-boot` + `DockRail` `client-drop`） |
+| `0.1.1-rc.2`——地板 | 是 | 成功 | 通过（7 项旧壳） | 375/375 | 通过（43 条目、0.1.2 前开放路由、Chrome `client-boot` + `client-drop`） |
+| `0.1.7-rc.2` | 是 | 成功 | 通过（9 项旧壳） | 375/375 | 见下方历史实测记录 |
+| `0.2.0-rc.1`、`0.2.1-rc.2` | 是 | 成功 | 通过 | 375/375 | 由下方 `0.2.2-rc.5` 冒烟覆盖 |
+| `0.2.2-rc.5` | 是 | 成功 | 通过（11 项旧壳） | 375/375 | 通过（76 条目、401 登录门禁、Chrome `client-boot` + `client-drop`） |
+| **`0.3.0-rc.4`**——开发 pin、npm `latest` | 是 | 成功 | 通过（8 项模块化壳） | 375/375 | 通过（98 条目、`webserver/authorize` 401 门禁、Chrome `client-boot` + `client-drop`） |
+| **`0.3.0-rc.5`**——npm `next`、桌面 `stable` | 是 | 成功 | 通过（8 项模块化壳） | 375/375 | 通过（98 条目、`webserver/authorize` 401 门禁、Chrome `client-boot` + `client-drop`） |
+| **`0.4.0-alpha.1`**——npm `alpha` | 是 | 成功（legacy peers） | 通过（8 项模块化壳） | 375/375 | 通过（98 条目、`webserver/authorize` 401 门禁、Chrome `client-boot` + `client-drop`） |
+
+### 0.3.0–0.4.0-alpha.1 核心变化
+
+1. **模块化 Web 外壳与 React 19。** `dsh-web-frontend` 改为仅通过 `Object.values({...})` 内置 `@deepseek-ai/cordis`、`zod` 与 `@deepseek-ai/dsh-client-store`，而 `react`、`react/jsx-runtime`、`react-dom`、`react-dom/client`、`@tanstack/react-virtual` 由 `immediately: true` 模块 `@deepseek-ai/dsh-client-ui-react` 提供。因 `lib/client.js` 仅 require `react`、`react/jsx-runtime` 与 `react-dom`，在 React 18（`0.1.x`–`0.2.x`）与 React 19（`0.3.x`–`0.4.x`）上均可无痛运行；`smoke-lib.mjs`、`harness-lib.mjs`、`smoke-boot.mjs` 已同时支持新旧两代外壳。
+2. **Host 路由鉴权迁入 `dsh-host-webserver`。** `0.3.0` 用 `webserver/authorize` 替代 `connection.requestRejection(req)`，并将所有未显式声明 `auth` 的路由默认设为 `auth: 'required'`。`dsh-drop` 三条路由不写 `auth`，因此在 `0.3.0+` 上匿名请求由 harness 自动拦截返回 `401`，同时 `hostAdmission(ctx)` 在 `0.1.2`–`0.2.x` 上继续调用 `requestRejection`、在 `connection` 服务缺失时返回 `503`。
+3. **附件上传生命周期（`DraftFileUpload.reason` 与图片即时上传）。** 普通会话的图片草稿也会在添加后立即上传并出现在 `uploads[id]`，Host 拒绝的上传携带不可重试的 `reason?: string` 及本地化文案函数 `uploadFailureText?(reason)`。`DropRail` / `upload-state.ts` 在 `uploadsPending` 中覆盖图片即时上传，遇到带 `reason` 的失败项时隐藏重试按钮并在提示文本中展示 `uploadFailureText(reason)`。
+4. **桌面分发布局。** 桌面应用面向用户改用 `stable` 更新源（`stable-mac.yml`、`stable.yml`），内置 pnpm 路径迁至 `Contents/Resources/runtime/primary-runtime/dependencies/pnpm/bin/pnpm.mjs`（`desktop-bytes` 优先检查新路径并回退旧路径 `runtime/pnpm/bin/pnpm.mjs`）。
+
+### 历史 0.0.1–0.1.7 全量扫描（2026-09-26）
 
 以下结果于 2026-09-26 在提交 b1932a2 上得出——即 v0.2.0 插件源码加这套 CI 规则——由 `node scripts/sweep-trains.mjs --jobs 3`（每一行：安装改指向后的代码树、三个类型检查、产物对该版本自己的 shell 模块表和包的检查，以及 338 项测试）与在每个能装上的版本上严格运行的 `node scripts/smoke-boot.mjs --dsh <版本>`（不加豁免，按发布时的依赖图安装 harness）产生，另用 `--harness-dir` 指向桌面应用自带的 `app.asar`。每一行在两种 semver 规则下都被全部 harness peer 接纳。
 
@@ -113,6 +147,6 @@ v0.2.0 发布时，还在由桌面应用运行时驱动的隔离 Web 实例上�
 
 `lib/` 提交进仓库，并由 `.gitignore` 保持。仓库没有 npm 包时，插件市场的降级通道就是 git 安装，而 pnpm 默认拒绝执行 git 托管包的构建脚本，除非用户在 profile 的 `allowBuilds` 里预先放行——因此在安装期构建的插件，对相当一部分用户等于装不上。`npm run check:dist` 会把源码构建到临时目录并拒绝与 `src/` 不一致的已提交产物；CI 在两个 Node 主版本上跑这一步，发版在打包前跑，都在任何原地重建 `lib/` 之前；`npm run build` 改动已提交的树时两者都会失败。
 
-每日与每周的组合负责发现上游漂移，修复仍需人工：先读新版本的公开声明，运行 `node scripts/smoke-boot.mjs --dsh <版本> --accept-risk`（诊断用，先授予精确版本豁免，以区分「范围太窄」和「代码坏了」），pin 需要移动时同步更新相关 DSH pin，重新生成 package-lock.json，运行扫描、构建、产物一致性检查，再实测 Web 与桌面的输入框。只有扫描行和上述冒烟都通过后才放宽范围，并把该版本加入 `scripts/check-invariants.mjs` 的 `PUBLISHED_TRAINS` 和上表。single 附件席位、输入 phase/actions、捕获提交选择器和 UI-primitives 基线尤其敏感。
+每日与每周的组合负责发现上游漂移，修复仍需人工：先读新版本的公开声明，运行 `node scripts/smoke-boot.mjs --dsh <版本> --accept-risk`（诊断用，先授予精确版本豁免，以区分「范围太窄」和「代码坏了」），pin 需要移动时同步更新相关 DSH pin，重新生成 package-lock.json，运行扫描、构建、产物一致性检查，再实测 Web 与桌面的输入框。只有扫描行和上述冒烟都通过后才放宽 `engines.dsh` 与 `peerDependencies`，并同步更新 `scripts/check-invariants.mjs` 的 `SUPPORTED_TRAINS` 和上表。single 附件席位、输入 phase/actions、捕获提交选择器和 UI-primitives 基线尤其敏感。
 
 来源：package.json、package-lock.json、scripts/harness-lib.mjs、scripts/harness-target.mjs、scripts/smoke-boot.mjs、scripts/check-invariants.mjs、scripts/check-dist.mjs、.github/workflows/harness-compat.yml，以及公开安装的 `dsh-client-ui-conversation` / `dsh-client-ui-slots` / `dsh-settings` 声明。

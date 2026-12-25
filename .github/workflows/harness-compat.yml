@@ -69,7 +69,7 @@ name: Harness compatibility
 on:
   schedule:
     - cron: '17 5 * * *'   # daily: desktop, latest, next, alpha, desktop-bytes
-    - cron: '43 6 * * 1'   # weekly: the full sweep, desktop-bytes
+    - cron: '43 6 * * 1'   # weekly: representative trains (0.1.x, 0.2.x, 0.3.x, 0.4.x), desktop-bytes
   workflow_dispatch:
     inputs:
       cells:
@@ -142,7 +142,7 @@ jobs:
         id: plan
         timeout-minutes: 10
         env:
-          CELLS: ${{ inputs.cells || (github.event.schedule == '43 6 * * 1' && 'sweep') || 'desktop,latest,next,alpha' }}
+          CELLS: ${{ inputs.cells || (github.event.schedule == '43 6 * * 1' && 'pinned,floor,0.1.7-rc.2,0.2.2-rc.5,desktop,latest,next,alpha') || 'desktop,latest,next,alpha' }}
           SMOKE: ${{ inputs.smoke || 'all' }}
         run: node scripts/harness-target.mjs --plan "$CELLS" --smoke "$SMOKE"
 
@@ -236,7 +236,8 @@ jobs:
         timeout-minutes: 5
         env:
           VERSION: ${{ steps.target.outputs.version }}
-        run: node scripts/harness-target.mjs "$VERSION" --admits
+          STRICT: ${{ matrix.cell == 'pinned' && '--strict-installer' || '' }}
+        run: node scripts/harness-target.mjs "$VERSION" --admits $STRICT
 
       - name: Fetch the tarball under test
         if: inputs.tarball != '' && matrix.smoke && steps.target.outputs.incomplete != 'true' && steps.install.outputs.incomplete != 'true'
@@ -369,10 +370,18 @@ jobs:
           APP="$(find ~/dsh-desktop -maxdepth 2 -name '*.app' -print -quit)"
           EXE="$APP/Contents/MacOS/$(defaults read "$APP/Contents/Info" CFBundleExecutable)"
           RES="$APP/Contents/Resources"
+          if [ -f "$RES/runtime/primary-runtime/dependencies/pnpm/bin/pnpm.mjs" ]; then
+            PNPM_MJS="$RES/runtime/primary-runtime/dependencies/pnpm/bin/pnpm.mjs"
+          elif [ -f "$RES/runtime/pnpm/bin/pnpm.mjs" ]; then
+            PNPM_MJS="$RES/runtime/pnpm/bin/pnpm.mjs"
+          else
+            echo "::error::bundled pnpm.mjs not found under $RES/runtime"
+            exit 1
+          fi
           {
             echo "exe=$EXE"
             echo "harness=$RES/app.asar/dsh"
-            echo "pnpm=$RES/runtime/pnpm/bin/pnpm.mjs"
+            echo "pnpm=$PNPM_MJS"
           } >> "$GITHUB_OUTPUT"
           # desktop-runtime.json is what the app reports as its bundled dsh.
           ELECTRON_RUN_AS_NODE=1 "$EXE" -e '

@@ -275,15 +275,26 @@ export function classifyDiagnostics(stderr, packageName) {
 }
 
 /**
- * Specifiers a Web shell answers without a graph row, read from the shell's
- * own bundle: the loader's static module table is an object literal whose keys
- * are the specifiers (`{react:…,"react/jsx-runtime":…,…}` — `Jd()` in 0.1.1,
- * `WS()` in 0.1.7). `undefined` when no such literal is found.
+ * Specifiers a Web shell answers directly without a graph row, read from the
+ * shell's own Vite bundle:
+ * - 0.0.1–0.2.x: inline object literal `{react:…,"react/jsx-runtime":…,…}`
+ *   (`Jd()` in 0.1.1, `WS()` in 0.1.7)
+ * - 0.3.0+: `getStaticModules()` object literal
+ *   `Object.values({"@deepseek-ai/cordis":…,zod:…,"@deepseek-ai/dsh-client-store":…})`,
+ *   while React and UI packages are registered as `provides` on `immediately`
+ *   client rows (such as `@deepseek-ai/dsh-client-ui-react`).
+ * `undefined` when neither shell signature is found.
  */
 export function moduleTableOf(source) {
-  const literal = /\{((?:react|"react"):[^{}]*?"react\/jsx-runtime":[^{}]*)\}/.exec(source)
-  if (literal === null) return undefined
-  return [...literal[1].matchAll(/(?:^|,)\s*(?:"([^"]+)"|([A-Za-z_$][\w$]*))\s*:/g)].map((m) => m[1] ?? m[2])
+  const legacy = /\{((?:react|"react"):[^{}]*?"react\/jsx-runtime":[^{}]*)\}/.exec(source)
+  if (legacy !== null) {
+    return [...legacy[1].matchAll(/(?:^|,)\s*(?:"([^"]+)"|([A-Za-z_$][\w$]*))\s*:/g)].map((m) => m[1] ?? m[2])
+  }
+  const modular = /Object\.values\(\{((?:"@deepseek-ai\/cordis":)[^{}]*?"@deepseek-ai\/dsh-client-store":[^{}]*)\}\)/.exec(source)
+  if (modular !== null) {
+    return [...modular[1].matchAll(/(?:^|,)\s*(?:"([^"]+)"|([A-Za-z_$][\w$]*))\s*:/g)].map((m) => m[1] ?? m[2])
+  }
+  return undefined
 }
 
 /** Named members a CommonJS bundle reads off one required module (`import_<binding>N.Member`). */

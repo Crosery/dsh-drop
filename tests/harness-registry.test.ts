@@ -39,7 +39,12 @@ const registries = {} as Record<Mode, string>
  */
 const SHELL_TRAIN = '0.0.0-shell.1'
 const SHELL_TABLE = 'function Jd(){return{react:a,"react/jsx-runtime":b,"react-dom":c,"react-dom/client":d,"@deepseek-ai/cordis":e,"@deepseek-ai/dsh-client-ui-slots":f,"@deepseek-ai/dsh-client-ui-primitives":g}}'
+const MODULAR_TRAIN = '0.3.0-shell.1'
+const MODULAR_SHELL_TABLE = 'function getStaticModules(){return Object.values({"@deepseek-ai/cordis":a,zod:b,"@deepseek-ai/dsh-client-store":c})}'
+const MODULAR_REACT_CLIENT = 'window.__ModuleLoader__.load({id:"@deepseek-ai/dsh-client-ui-react",factory:()=>({apply(){}}),provides:{"react":r=>r,"react/jsx-runtime":r=>r,"react-dom":r=>r,"react-dom/client":r=>r}});'
 let shellTarball: Buffer
+let modularShellTarball: Buffer
+let modularReactTarball: Buffer
 
 /**
  * Serve `mode`: 404 for everything, 500 for everything, never answer, or one
@@ -52,14 +57,33 @@ async function standIn(mode: Mode) {
     if (mode === 'fault') { res.statusCode = 500; res.end('{"error":"boom"}'); return }
     const name = decodeURIComponent(req.url ?? '').slice(1)
     if (mode === 'shell' && name === 'shell.tgz') { res.end(shellTarball); return }
+    if (mode === 'shell' && name === 'modular-shell.tgz') { res.end(modularShellTarball); return }
+    if (mode === 'shell' && name === 'modular-react.tgz') { res.end(modularReactTarball); return }
     if (mode === 'shell' && name === '@deepseek-ai/dsh-web-frontend') {
+      const distOf = (file: string, buf: Buffer) => ({
+        tarball: `http://${req.headers.host}/${file}`,
+        integrity: `sha512-${createHash('sha512').update(buf).digest('base64')}`,
+        shasum: createHash('sha1').update(buf).digest('hex'),
+      })
+      res.setHeader('content-type', 'application/json')
+      res.end(JSON.stringify({
+        name,
+        'dist-tags': { latest: MODULAR_TRAIN },
+        versions: {
+          [SHELL_TRAIN]: { name, version: SHELL_TRAIN, dist: distOf('shell.tgz', shellTarball) },
+          [MODULAR_TRAIN]: { name, version: MODULAR_TRAIN, dist: distOf('modular-shell.tgz', modularShellTarball) },
+        },
+      }))
+      return
+    }
+    if (mode === 'shell' && name === '@deepseek-ai/dsh-client-ui-react') {
       const dist = {
-        tarball: `http://${req.headers.host}/shell.tgz`,
-        integrity: `sha512-${createHash('sha512').update(shellTarball).digest('base64')}`,
-        shasum: createHash('sha1').update(shellTarball).digest('hex'),
+        tarball: `http://${req.headers.host}/modular-react.tgz`,
+        integrity: `sha512-${createHash('sha512').update(modularReactTarball).digest('base64')}`,
+        shasum: createHash('sha1').update(modularReactTarball).digest('hex'),
       }
       res.setHeader('content-type', 'application/json')
-      res.end(JSON.stringify({ name, 'dist-tags': { latest: SHELL_TRAIN }, versions: { [SHELL_TRAIN]: { name, version: SHELL_TRAIN, dist } } }))
+      res.end(JSON.stringify({ name, 'dist-tags': { latest: MODULAR_TRAIN }, versions: { [MODULAR_TRAIN]: { name, version: MODULAR_TRAIN, dist } } }))
       return
     }
     if (mode === 'one-train' && (name === '@deepseek-ai/dsh' || name.startsWith('@deepseek-ai/dsh-')) && name !== '@deepseek-ai/dsh-client-runtime') {
@@ -89,6 +113,21 @@ before(async () => {
   writeFileSync(join(shell, 'dist', 'assets', 'index-b.js'), `var x=1;${SHELL_TABLE}`)
   execFileSync('tar', ['-czf', join(scratch, 'shell.tgz'), '-C', join(scratch, 'shell'), 'package'])
   shellTarball = readFileSync(join(scratch, 'shell.tgz'))
+
+  const modularShell = join(scratch, 'modular-shell', 'package')
+  mkdirSync(join(modularShell, 'dist', 'assets'), { recursive: true })
+  writeFileSync(join(modularShell, 'package.json'), JSON.stringify({ name: '@deepseek-ai/dsh-web-frontend', version: MODULAR_TRAIN }))
+  writeFileSync(join(modularShell, 'dist', 'assets', 'index-mod.js'), `var x=1;${MODULAR_SHELL_TABLE}`)
+  execFileSync('tar', ['-czf', join(scratch, 'modular-shell.tgz'), '-C', join(scratch, 'modular-shell'), 'package'])
+  modularShellTarball = readFileSync(join(scratch, 'modular-shell.tgz'))
+
+  const modularReact = join(scratch, 'modular-react', 'package')
+  mkdirSync(join(modularReact, 'lib'), { recursive: true })
+  writeFileSync(join(modularReact, 'package.json'), JSON.stringify({ name: '@deepseek-ai/dsh-client-ui-react', version: MODULAR_TRAIN }))
+  writeFileSync(join(modularReact, 'lib', 'client.js'), MODULAR_REACT_CLIENT)
+  execFileSync('tar', ['-czf', join(scratch, 'modular-react.tgz'), '-C', join(scratch, 'modular-react'), 'package'])
+  modularReactTarball = readFileSync(join(scratch, 'modular-react.tgz'))
+
   for (const mode of ['not-found', 'fault', 'silent', 'one-train', 'shell'] as const) registries[mode] = await standIn(mode)
 })
 after(() => {
@@ -254,6 +293,11 @@ test("a cell judges the bundle by its own train's shell table and packages", asy
   const own = await dist(registries.shell, '--train', SHELL_TRAIN)
   assert.equal(own.code, 0, own.stdout + own.stderr)
   assert.match(own.stdout, new RegExp(`7-specifier module table of dsh-web-frontend@${SHELL_TRAIN.replace(/\./g, '\\.')} \\(index-b\\.js\\)`))
+
+  // 0.3.0+ / 0.4.x modular shell: static shell seeds + dsh-client-ui-react provides.
+  const modular = await dist(registries.shell, '--train', MODULAR_TRAIN)
+  assert.equal(modular.code, 0, modular.stdout + modular.stderr)
+  assert.match(modular.stdout, new RegExp(`7-specifier module table of dsh-web-frontend@${MODULAR_TRAIN.replace(/\./g, '\\.')} \\(index-mod\\.js\\)`))
 
   // 0.1.0 and 0.1.1 serve no dsh-client-store: the pinned table would pass this bundle there.
   const store = bundle('store.js', 'require("@deepseek-ai/dsh-client-store")')

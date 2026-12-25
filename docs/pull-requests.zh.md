@@ -13,9 +13,9 @@
 | 检查 | 是否必需 | 内容 |
 | --- | --- | --- |
 | `node 22.19`、`node 24` | 是 | `npm ci`、类型检查、测试、`check:dist`（用临时构建比对已提交的 `lib/`）、构建（不得改动已提交的树）、`check` |
-| `harness / harness@pinned` | 是 | 在固定开发序列（0.1.7-rc.2）上跑四项 harness 检查 |
+| `harness / harness@pinned` | 是 | 在固定开发序列（0.3.0-rc.4）上跑四项 harness 检查 |
 | `harness / harness@floor` | 是 | 在 0.1.1-rc.2 地板上跑同样四项，所有 `@deepseek-ai/dsh-*` 开发依赖改指向该版本 |
-| `desktop / harness@desktop` | 否 | 在桌面应用更新 feed 当前发布的版本上跑同样四项；feed 会在 PR 打开期间变化，这个信号归定时任务负责 |
+| `desktop / harness@desktop` | 否 | 在桌面应用 `stable` 更新源当前发布的版本上跑同样四项；feed 会在 PR 打开期间变化，这个信号归定时任务负责 |
 | `invariants`（PR review） | 是 | `check` 与 `check:dist` |
 
 四项 harness 检查是 **types**（三个 TypeScript 程序加 `check-dist.mjs --bundle-only --train <版本>`）、**tests**、**admission**（每个 harness peer 在 node-semver 默认规则和 `includePrerelease` 下都接纳该版本；dsh ≥0.1.7 在安装和启动时强制执行后者）和 **smoke**（`scripts/smoke-boot.mjs`：在一次性 home 里用 `dsh plugin add` 安装打包插件、启动、激活、检查三条 Host 路由，并按 shell 模块表和该序列的导出评估浏览器产物）。步骤摘要会写明失败的检查项和精确版本。本地复现某一格：
@@ -27,6 +27,6 @@ node scripts/harness-target.mjs 0.1.1-rc.2 --admits
 git checkout -- package.json package-lock.json && node scripts/smoke-boot.mjs --dsh 0.1.1-rc.2
 ~~~
 
-不要为了让 admission 通过而放宽 peer 范围：只有某版本的扫描行（`node scripts/sweep-trains.mjs <版本>`：安装、类型、产物、测试）和 `smoke-boot.mjs --dsh <版本> --accept-risk` 都已通过，才放宽到该版本，并同时写进 `scripts/check-invariants.mjs` 的 `PUBLISHED_TRAINS` 和[上游兼容性](harness-compatibility.zh.md)。如今范围已接纳每个已发布版本，剩下需要放宽的只有下一个元组。
+不要为了让 admission 通过而放宽兼容范围：只有某版本的扫描行（`node scripts/sweep-trains.mjs <版本>`：安装、类型、产物、测试）和 `smoke-boot.mjs --dsh <版本> --accept-risk` 都已通过，才同步更新 `engines.dsh`、`peerDependencies`、`scripts/check-invariants.mjs` 的 `SUPPORTED_TRAINS` 与[上游兼容性](harness-compatibility.zh.md)。
 
 CI 和 PR review 使用 pull_request 和只读 contents 权限，包括 fork；不以 pull_request_target 特权执行贡献者代码。harness 任务声明 `issues: write` 与 `actions: read` 只是因为可复用工作流的结论步骤和兜底的 `unreported` 任务能上报漂移；PR 上 `report` 关闭，fork 的 token 无论如何都是只读。确定性评审无需付费 API key。人工仍需检查描述与代码是否一致，以及预览/HTTP 修改是否削弱安全边界。

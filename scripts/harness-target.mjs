@@ -68,6 +68,7 @@ const { values: flags, positionals } = parseArgs({
     repoint: { type: 'boolean', default: false },
     install: { type: 'boolean', default: false },
     admits: { type: 'boolean', default: false },
+    'strict-installer': { type: 'boolean', default: false },
     plan: { type: 'string' },
     smoke: { type: 'string', default: 'all' },
     feed: { type: 'string' },
@@ -119,7 +120,7 @@ function pinnedVersion() {
 async function resolveCell(cell) {
   if (cell === 'pinned') return { version: pinnedVersion(), source: 'package.json devDependencies' }
   if (cell === 'floor') return { version: FLOOR, source: 'documented floor' }
-  if (cell === 'desktop') return { version: await desktopVersion(), source: 'desktop update feeds (nightly, mac-arm64 + win-x64)' }
+  if (cell === 'desktop') return { version: await desktopVersion(), source: 'desktop update feeds (stable, mac-arm64 + win-x64)' }
   if (DIST_TAGS.includes(cell)) {
     const version = view(`${HARNESS}@${cell}`, 'version')
     if (!semver.valid(version)) throw new Error(`npm dist-tag ${cell} of ${HARNESS} resolves to nothing`)
@@ -222,16 +223,17 @@ async function target(cell) {
   }
 
   if (flags.admits) {
-    const refused = refusals(version, peers)
-    summary(`- peer admission of ${version}: ${refused.length === 0 ? 'admitted by every harness peer under both rules' : describeRefusals(refused).join(', ')}`)
+    const strictInstaller = cell === 'pinned' || flags['strict-installer']
+    const refused = refusals(version, peers, { enginesDsh: pkg.engines?.dsh, strictInstaller })
+    summary(`- peer admission of ${version}: ${refused.length === 0 ? 'admitted by engines.dsh and every harness peer' : describeRefusals(refused).join(', ')}`)
     if (refused.length > 0) {
       throw new Error(
-        `the peer ranges do not admit dsh ${version} — ${refused.length} of ${peers.length} harness peers refuse it:\n  ` +
+        `the compatibility ranges do not admit dsh ${version} — ${refused.length} requirement(s) refuse it:\n  ` +
           describeRefusals(refused).join('\n  ') +
           '\nWiden a range only after the sweep and `smoke-boot.mjs --accept-risk` pass on this version (docs/harness-compatibility.md).',
       )
     }
-    console.log(`peer admission: ${version} is admitted by all ${peers.length} harness peers under both rules`)
+    console.log(`peer admission: ${version} is admitted by all ${peers.length} harness peers (and engines.dsh)`)
   }
 }
 

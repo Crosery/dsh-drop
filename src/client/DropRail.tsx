@@ -59,6 +59,7 @@ import type { DropAsset } from './preview-store.ts'
 import type { RailRecord } from './registry.ts'
 import { REGION_SELECTOR, type RailPlacement, type SEAT_SLOT } from './rail-seats.ts'
 import { planRemovalFocus, settleRemovalFocus, type PendingFocus } from './rail-focus.ts'
+import { hasPendingUploads, uploadFailureOutcome, type DraftUploadLike } from './upload-state.ts'
 import { useRailOverflow } from './use-rail-overflow.ts'
 
 /** What a card shows: a file's medium, or a folder. */
@@ -175,11 +176,12 @@ export interface SeatAttachment {
   previewUrl?: string | undefined
 }
 
-/** One file draft's upload, as the seat reports it (0.1.3 onward). */
-export type SeatUpload =
-  | { readonly status: 'uploading', readonly loaded: number, readonly total?: number | undefined }
-  | { readonly status: 'ready' }
-  | { readonly status: 'error', readonly message: string }
+/**
+ * One draft's upload lifecycle, as the seat reports it (0.1.3 onward for files,
+ * 0.3.0 onward for ordinary-session images as well). A failed upload the Host
+ * refused carries a `reason` and cannot succeed on retry.
+ */
+export type SeatUpload = DraftUploadLike
 
 /**
  * The seat's owner share plus the session-kit members this rail reads.
@@ -215,6 +217,11 @@ export interface SeatProps {
   uploads?: Readonly<Record<string, SeatUpload>> | undefined
   /** Restart one failed file upload (0.1.3-alpha.2 onward). */
   onRetryFile?(id: string): void
+  /**
+   * Localized explanation for a Host-refused upload (0.3.0 onward). Such a
+   * draft carries `upload.reason` and cannot be retried.
+   */
+  uploadFailureText?: ((reason: string) => string) | undefined
   /** Display-ready image limits for the drop invitation. */
   dropLimits?: DropLimits | undefined
   /**
@@ -273,6 +280,8 @@ type RailItem =
     assetKey: string | undefined
     size: number
     upload: SeatUpload | undefined
+    /** Failure explanation for a failed upload, honoring `uploadFailureText(reason)` on 0.3.0+. */
+    failureText: string | undefined
     remove: () => void
     retry: (() => void) | undefined
   }
@@ -391,9 +400,11 @@ function Card({ item, url, onOpen, onRemove, t }: {
   const counts = folder ? folderMeta(item.entry, t) : [formatDropBytes(size)]
   const meta = [t(KIND_LABEL[item.kind]), ...counts, status].filter((part) => part !== '').join(' · ')
   const path = item.row === 'staged' ? item.entry.path : undefined
+  const failureText = item.row === 'seat' ? item.failureText : undefined
   // A folder's meta line is the longest, and the card clips it; the tooltip
-  // keeps all of it.
-  const title = folder ? [path ?? item.name, meta].join('\n') : path ?? item.name
+  // keeps all of it. A failed upload carries its reason or message there too.
+  const baseTitle = folder ? [path ?? item.name, meta].join('\n') : path ?? item.name
+  const title = failureText !== undefined && failureText !== '' ? `${baseTitle}\n${failureText}` : baseTitle
   // A folder reads as one: its name carries the separator a mention gives it.
   const label = folder ? `${item.name}/` : item.name
 
@@ -446,7 +457,7 @@ function Card({ item, url, onOpen, onRemove, t }: {
           type="button"
           className="dshdrop-retry"
           aria-label={t('action.retry', { name: item.name })}
-          title={item.upload?.status === 'error' ? item.upload.message : undefined}
+          title={failureText}
           onClick={item.retry}
         >
           <RetryGlyph size={12} />
@@ -510,7 +521,7 @@ function composerCardOf(anchor: Element | null, placement: RailPlacement): Eleme
 export function DropRail(props: DropRailProps): ReactNode {
   const {
     attachments, canAcceptDrop, onAddImages, onAddFiles, onRemoveImage, onRemoveAttachment,
-    uploads, onRetryFile, dropLimits, useSession, useInput, inputActions, sessionId,
+    uploads, onRetryFile, uploadFailureText, dropLimits, useSession, useInput, inputActions, sessionId,
     assetOf, putAsset, releaseAsset, textOf, register, access, onLegacyComposer,
     useAttached, detach, placement = 'seat', t,
   } = props
@@ -526,9 +537,10 @@ export function DropRail(props: DropRailProps): ReactNode {
   // train, and `snapshotOf` keeps only the ones the send path needs.
   const rawInput: unknown = useInput((state: unknown) => state)
   const running = useSession?.((session) => session.running === true) ?? false
-  const uploadsPending = attachments.some(
-    (attachment) => attachment.kind === 'file' && uploads?.[attachment.id]?.status !== 'ready',
-  )
+  // File drafts always upload on add (0.1.3+); from 0.3.0 ordinary-session
+  // image drafts upload eagerly too and appear in `uploads`. Subagent image
+  // drafts and older trains leave `uploads[id]` undefined.
+  const uploadsPending = hasPendingUploads(attachments, uploads)
 
   // Everything the registered handle reads, refreshed every render. The
   // handle is registered once per session; reading through this ref keeps it
@@ -611,6 +623,8 @@ export function DropRail(props: DropRailProps): ReactNode {
       const kind: DropKind = attachment.kind === 'file'
         ? dropKindOf(attachment.file.name, attachment.file.type)
         : attachment.previewUrl !== undefined ? 'image' : dropKindOf(attachment.file.name, attachment.file.type)
+      const upload = uploads?.[attachment.id]
+      const { retryable, failureText } = uploadFailureOutcome(upload, uploadFailureText)
       return {
         row: 'seat',
         key: `seat:${attachment.id}`,
@@ -619,9 +633,10 @@ export function DropRail(props: DropRailProps): ReactNode {
         url: attachment.previewUrl ?? (assetKey === undefined ? undefined : assetOf(assetKey)?.url),
         assetKey,
         size: attachment.file.size,
-        upload: uploads?.[attachment.id],
+        upload,
+        failureText,
         remove: () => { removeAttachment?.(attachment.id) },
-        retry: onRetryFile === undefined ? undefined : () => { onRetryFile(attachment.id) },
+        retry: onRetryFile === undefined || !retryable ? undefined : () => { onRetryFile(attachment.id) },
       }
     })
     const staged: RailItem[] = attached.map((entry) => {
@@ -644,7 +659,7 @@ export function DropRail(props: DropRailProps): ReactNode {
     // — one is the composer's attachment array, the other this plugin's
     // staging list — so there is no single sequence to interleave them into.
     return [...drafts, ...staged]
-  }, [attachments, attached, uploads, assetOf, putAsset, removeAttachment, onRetryFile, detach])
+  }, [attachments, attached, uploads, uploadFailureText, assetOf, putAsset, removeAttachment, onRetryFile, detach])
 
   const overflow = useRailOverflow(items.length)
   const previewed = items.find((item) => item.key === open) ?? null
